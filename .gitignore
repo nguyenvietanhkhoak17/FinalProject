@@ -1,0 +1,60 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Virtual environments
+venv/
+.venv/
+ENV/
+env/
+
+# Packaging / tooling
+build/
+dist/
+*.egg-info/
+.eggs/
+
+# Unit test / coverage
+.coverage
+coverage.xml
+htmlcov/
+.tox/
+.nox/
+.pytest_cache/
+
+# Type checking
+.mypy_cache/
+.dmypy.json
+
+# Linting
+.ruff_cache/
+
+# Environment variables
+.env
+.env.*
+
+# Logs
+*.log
+logs/
+
+# Databases / local state
+*.sqlite3
+*.db
+
+# OS / editor
+.DS_Store
+Thumbs.db
+
+.vscode/
+.idea/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Kafka / Kafka UI / misc local configs
+*.log.*
+
+# Docker
+docker-compose.override.yml
+

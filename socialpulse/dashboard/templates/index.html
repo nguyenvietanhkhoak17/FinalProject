@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>SocialPulse Dashboard</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Montserrat:wght@700&family=Roboto:wght@400;500&display=swap"
+        rel="stylesheet">
+    <style>
+        body {
+            background: #f8fafc;
+            font-family: 'Roboto', Arial, sans-serif;
+        }
+
+        .dashboard-header {
+            font-family: 'Montserrat', sans-serif;
+            font-size: 2.5rem;
+            font-weight: 700;
+            color: #2c3e50;
+            margin-bottom: 0.5em;
+        }
+
+        .stats-card {
+            background: #fff;
+            border-radius: 1em;
+            box-shadow: 0 2px 8px #0001;
+            padding: 1.5em 2em;
+            margin-bottom: 2em;
+        }
+
+        .comment-card {
+            border-radius: 1em;
+            box-shadow: 0 1px 4px #0001;
+            margin-bottom: 1.2em;
+        }
+
+        .sentiment-badge {
+            font-size: 1em;
+        }
+
+        .source-badge {
+            font-size: 0.95em;
+            background: #e3e3e3;
+            color: #333;
+            margin-right: 0.5em;
+        }
+
+        .topic-badge {
+            font-size: 0.95em;
+            background: #d1e7dd;
+            color: #146c43;
+            margin-right: 0.5em;
+        }
+
+        .timestamp {
+            color: #888;
+            font-size: 0.95em;
+        }
+
+        .comment-content {
+            font-size: 1.1em;
+            margin-top: 0.3em;
+        }
+    </style>
+</head>
+
+<body class="p-3">
+    <div class="container">
+        <div class="dashboard-header text-center mb-4">SocialPulse Dashboard</div>
+        <div id="stats" class="stats-card text-center"></div>
+        <h3 class="mb-3">Latest Discussions</h3>
+        <div id="latest"></div>
+    </div>
+    <script>
+        function sentimentBadge(sentiment) {
+            let color = 'secondary';
+            if (sentiment === 'positive') color = 'success';
+            else if (sentiment === 'negative') color = 'danger';
+            else if (sentiment === 'neutral') color = 'warning';
+            return `<span class="badge sentiment-badge bg-${color}">${sentiment.charAt(0).toUpperCase() + sentiment.slice(1)}</span>`;
+        }
+        function escapeHTML(str) {
+            return str.replace(/[&<>"']/g, function (tag) {
+                const chars = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', '\'': '&#39;' };
+                return chars[tag] || tag;
+            });
+        }
+        async function load() {
+            const s = await fetch('/api/stats').then(r => r.json());
+            document.getElementById('stats').innerHTML = `
+                <div class="row justify-content-center">
+                  <div class="col-auto"><span class="fw-bold">Total</span>: <span class="text-primary fs-4">${s.total}</span></div>
+                  <div class="col-auto"><span class="badge bg-success">+${s.positive}</span> <span class="badge bg-danger">-${s.negative}</span> <span class="badge bg-warning text-dark">=${s.neutral}</span></div>
+                </div>`;
+            const latest = await fetch('/api/latest').then(r => r.json());
+            const container = document.getElementById('latest');
+            container.innerHTML = '';
+            latest.forEach(it => {
+                const card = document.createElement('div');
+                card.className = 'card comment-card';
+                card.innerHTML = `
+                  <div class="card-body">
+                    <div class="d-flex align-items-center mb-2">
+                      <span class="badge source-badge me-1">${escapeHTML(it.source || '')}</span>
+                      <span class="badge topic-badge me-1">${escapeHTML(it.topic || '')}</span>
+                      <span class="timestamp ms-auto">${escapeHTML(it.timestamp || '')}</span>
+                    </div>
+                    <div class="mb-2">${sentimentBadge(it.sentiment || 'neutral')}</div>
+                    <div class="comment-content">${escapeHTML(it.content || '')}</div>
+                  </div>
+                `;
+                container.appendChild(card);
+            });
+        }
+        load();
+        setInterval(load, 5000);
+    </script>
+</body>
+
+</html>
