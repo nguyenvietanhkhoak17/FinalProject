@@ -63,59 +63,241 @@
             font-size: 1.1em;
             margin-top: 0.3em;
         }
+
+        .keyword-badge {
+            font-size: 0.95em;
+            background: #eef2ff;
+            color: #3730a3;
+            border: 1px solid #c7d2fe;
+            padding: 0.35em 0.6em;
+            border-radius: 999px;
+        }
+
+        .keyword-bar {
+            background: #fff;
+            border-radius: 1em;
+            box-shadow: 0 2px 8px #0001;
+            padding: 1em;
+            margin-bottom: 1.5em;
+        }
+
+        .keyword-input {
+            max-width: 420px;
+        }
     </style>
 </head>
 
 <body class="p-3">
     <div class="container">
         <div class="dashboard-header text-center mb-4">SocialPulse Dashboard</div>
+
+        <div class="keyword-bar">
+            <div class="d-flex flex-wrap align-items-center justify-content-between gap-2">
+                <div class="d-flex align-items-center gap-2">
+                    <label class="form-label mb-0 fw-semibold" style="min-width:90px;">Keyword</label>
+                    <input id="keywordInput" class="form-control keyword-input" type="text"
+                        placeholder="Type keyword..." />
+                    <button id="startBtn" class="btn btn-primary" type="button">Start Tracking</button>
+                </div>
+
+                <div class="d-flex align-items-center gap-2">
+                    <span>Active:</span>
+                    <span id="activeKeyword" class="keyword-badge">(none)</span>
+                </div>
+            </div>
+            <div id="keywordStatus" class="mt-2 text-muted small" role="status"></div>
+        </div>
+
         <div id="stats" class="stats-card text-center"></div>
         <h3 class="mb-3">Latest Discussions</h3>
         <div id="latest"></div>
     </div>
+
     <script>
         function sentimentBadge(sentiment) {
             let color = 'secondary';
             if (sentiment === 'positive') color = 'success';
             else if (sentiment === 'negative') color = 'danger';
             else if (sentiment === 'neutral') color = 'warning';
-            return `<span class="badge sentiment-badge bg-${color}">${sentiment.charAt(0).toUpperCase() + sentiment.slice(1)}</span>`;
+
+            const label = String(sentiment || 'neutral');
+            return `<span class="badge sentiment-badge bg-${color}">${label.charAt(0).toUpperCase() + label.slice(1)}</span>`;
         }
+
         function escapeHTML(str) {
-            return str.replace(/[&<>"']/g, function (tag) {
-                const chars = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', '\'': '&#39;' };
+            return String(str || '').replace(/[&<>"']/g, function (tag) {
+                const chars = { '&': '&amp;', '<': '<', '>': '>', '"': '"', "'": '&#39;' };
                 return chars[tag] || tag;
             });
         }
-        async function load() {
-            const s = await fetch('/api/stats').then(r => r.json());
-            document.getElementById('stats').innerHTML = `
-                <div class="row justify-content-center">
-                  <div class="col-auto"><span class="fw-bold">Total</span>: <span class="text-primary fs-4">${s.total}</span></div>
-                  <div class="col-auto"><span class="badge bg-success">+${s.positive}</span> <span class="badge bg-danger">-${s.negative}</span> <span class="badge bg-warning text-dark">=${s.neutral}</span></div>
-                </div>`;
-            const latest = await fetch('/api/latest').then(r => r.json());
-            const container = document.getElementById('latest');
-            container.innerHTML = '';
-            latest.forEach(it => {
-                const card = document.createElement('div');
-                card.className = 'card comment-card';
-                card.innerHTML = `
-                  <div class="card-body">
-                    <div class="d-flex align-items-center mb-2">
-                      <span class="badge source-badge me-1">${escapeHTML(it.source || '')}</span>
-                      <span class="badge topic-badge me-1">${escapeHTML(it.topic || '')}</span>
-                      <span class="timestamp ms-auto">${escapeHTML(it.timestamp || '')}</span>
-                    </div>
-                    <div class="mb-2">${sentimentBadge(it.sentiment || 'neutral')}</div>
-                    <div class="comment-content">${escapeHTML(it.content || '')}</div>
-                  </div>
-                `;
-                container.appendChild(card);
-            });
+
+        function setLoading(isLoading) {
+            const btn = document.getElementById('startBtn');
+            const status = document.getElementById('keywordStatus');
+
+            if (isLoading) {
+                btn.disabled = true;
+                status.textContent = 'Starting collector...';
+                btn.textContent = 'Starting...';
+            } else {
+                btn.disabled = false;
+                btn.textContent = 'Start Tracking';
+                status.textContent = '';
+            }
         }
-        load();
-        setInterval(load, 5000);
+
+        function clearCards() {
+            document.getElementById('latest').innerHTML = '';
+        }
+
+        async function loadStats() {
+            const el = document.getElementById('stats');
+            try {
+                const s = await fetch('/api/stats', { method: 'GET', cache: 'no-store' }).then(r => r.json());
+
+                el.innerHTML = `
+                <div class="row justify-content-center g-3">
+                    <div class="col-auto">
+                        <span class="fw-bold">Total:</span> <span class="text-primary fs-4">${escapeHTML(s.total)}</span>
+                    </div>
+                    <div class="col-auto">
+                        <span class="badge bg-success">+${escapeHTML(s.positive)}</span>
+                    </div>
+                    <div class="col-auto">
+                        <span class="badge bg-danger">-${escapeHTML(s.negative)}</span>
+                    </div>
+                    <div class="col-auto">
+                        <span class="badge bg-warning text-dark">${escapeHTML(s.neutral)}</span>
+                    </div>
+                </div>
+                `;
+            } catch (e) {
+                el.textContent = 'Failed to load stats.';
+            }
+        }
+
+        async function loadLatestArticles() {
+            console.log("Polling latest articles...");
+            const container = document.getElementById('latest');
+            try {
+                const res = await fetch(`/api/latest?t=${Date.now()}`, {
+                    method: 'GET',
+                    cache: 'no-store'
+                });
+                console.log("/api/latest response status=", res.status);
+
+                const latest = await res.json();
+                console.log("Parsed JSON length=", Array.isArray(latest) ? latest.length : 'non-array', latest);
+
+                // Ensure full rerender every poll
+                container.innerHTML = '';
+
+                let rendered = 0;
+                latest.forEach(it => {
+                    rendered++;
+
+                    const card = document.createElement('div');
+                    card.className = 'card comment-card';
+                    card.innerHTML = `
+                        <div class="card-body">
+                            <div class="d-flex align-items-center mb-2">
+                                <span class="badge source-badge me-1">${escapeHTML(it.source || '')}</span>
+                                <span class="badge topic-badge me-1">${escapeHTML(it.topic || '')}</span>
+
+                                <span class="ms-auto me-2"><strong>Risk:</strong> ${escapeHTML(it.risk_level || '')}</span>
+                                <span class="timestamp">${escapeHTML(it.timestamp || '')}</span>
+                            </div>
+
+                            <div class="mb-2"><strong>Title:</strong> ${escapeHTML(it.title || '')}</div>
+                            <div class="mb-2">${sentimentBadge(it.sentiment || 'neutral')}</div>
+                            <div class="mb-2"><strong>Summary:</strong> ${escapeHTML(it.summary || '')}</div>
+                            <div class="comment-content"><strong>Entities:</strong> ${escapeHTML(it.entities ? (Array.isArray(it.entities) ? it.entities.join(', ') : String(it.entities)) : '')}</div>
+                            <div class="mt-2"><a class="link-primary" href="${escapeHTML(it.url || '#')}" target="_blank" rel="noopener">Open article</a></div>
+                        </div>
+                    `;
+                    container.appendChild(card);
+                });
+            } catch (err) {
+                console.error("Polling failed:", err);
+                container.textContent = 'Failed to load latest discussions.';
+            }
+        }
+
+
+        async function loadStatus() {
+            try {
+                const st = await fetch('/api/status', { method: 'GET', cache: 'no-store' }).then(r => r.json());
+
+                const active = document.getElementById('activeKeyword');
+                const status = document.getElementById('keywordStatus');
+
+                active.textContent = st.current_keyword || '(none)';
+                if (st.collector_running) {
+                    status.textContent = 'Collector is running.';
+                } else {
+                    status.textContent = '';
+                }
+            } catch (e) {
+                // keep quiet
+            }
+        }
+
+        async function startTracking() {
+            const input = document.getElementById('keywordInput');
+            const keyword = String(input.value || '').trim();
+
+            if (!keyword) {
+                document.getElementById('keywordStatus').textContent = 'Please enter a keyword.';
+                return;
+            }
+
+            setLoading(true);
+            // Immediately clear UI after search (backend may take ~10s for AI enrichment).
+            clearCards();
+
+            try {
+                const res = await fetch('/api/search', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ keyword })
+                });
+
+                if (!res.ok) {
+                    const msg = await res.text();
+                    document.getElementById('keywordStatus').textContent = `Failed: ${msg}`;
+                    return;
+                }
+
+                await loadStatus();
+                await loadStats();
+
+                // Force refresh after AI enrichment is expected to finish (~10s).
+                setTimeout(() => {
+                    loadLatestArticles();
+                }, 12000);
+            } catch (e) {
+                document.getElementById('keywordStatus').textContent = 'Network error while starting keyword.';
+            } finally {
+                setLoading(false);
+            }
+
+        }
+
+        document.getElementById('startBtn').addEventListener('click', startTracking);
+        document.getElementById('keywordInput').addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') startTracking();
+        });
+
+        // initial loads + polling
+        loadStats();
+        loadStatus();
+        loadLatestArticles();
+
+        // Polling must NEVER stop (even after search)
+        setInterval(loadLatestArticles, 5000);
+        setInterval(loadStatus, 5000);
+        setInterval(loadStats, 5000);
+
     </script>
 </body>
 

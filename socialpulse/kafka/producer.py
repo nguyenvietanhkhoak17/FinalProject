@@ -14,7 +14,7 @@ class DummyProducer:
 
 def get_producer():
     servers = os.getenv("KAFKA_BOOTSTRAP_SERVERS")
-    topic = os.getenv("KAFKA_TOPIC", "socialpulse")
+    topic = os.getenv("KAFKA_TOPIC", "social_topic")
     if not servers:
         logger.warning("KAFKA_BOOTSTRAP_SERVERS not set — using dummy producer (dry-run)")
         return DummyProducer()

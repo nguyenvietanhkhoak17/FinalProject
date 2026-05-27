@@ -7,7 +7,7 @@ import json
 
 def main():
     servers = os.getenv("KAFKA_BOOTSTRAP_SERVERS")
-    topic = os.getenv("KAFKA_TOPIC", "socialpulse")
+    topic = os.getenv("KAFKA_TOPIC", "social_topic")
     if not servers:
         logger.warning("KAFKA_BOOTSTRAP_SERVERS not set — consumer cannot connect")
         return
@@ -19,8 +19,9 @@ def main():
             topic,
             bootstrap_servers=servers.split(","),
             value_deserializer=lambda m: json.loads(m.decode("utf-8")),
-            auto_offset_reset="earliest",
+            auto_offset_reset="latest",
             enable_auto_commit=True,
+            group_id="socialpulse_processor",
         )
         logger.info(f"Consuming from topic {topic}...")
         for msg in consumer:

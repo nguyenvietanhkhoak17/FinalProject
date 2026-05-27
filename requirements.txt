@@ -10,3 +10,6 @@ requests>=2.28
 # torch>=1.13.0
 beautifulsoup4>=4.12
 lxml>=4.9
+trafilatura>=1.7.0
+ollama>=0.3.0
+
