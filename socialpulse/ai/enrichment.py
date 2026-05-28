@@ -1,10 +1,17 @@
 import json
 import logging
 import os
+import re
 import time
 from typing import Any, List, Dict, Optional
 
 import ollama
+
+from .language import detect_language
+from .translation import translate_to_vi
+from ..realtime.session import update_session_status, get_session_status
+
+
 
 logger = logging.getLogger("ai_enrichment")
 
@@ -41,6 +48,7 @@ def ollama_chat(model: str, prompt: str, *, timeout_s: float = 120.0) -> str:
 
     start = time.time()
     try:
+        logger.info("OLLAMA REQUEST START model=%s session_id=%s", model, None)
         response = ollama.chat(
             model=model,
             messages=[{"role": "user", "content": prompt}],
@@ -48,6 +56,7 @@ def ollama_chat(model: str, prompt: str, *, timeout_s: float = 120.0) -> str:
             # If unsupported, it will raise and be handled by callers.
             options={"timeout": int(timeout_s * 1000)},
         )
+
         return response["message"]["content"]
     except TypeError:
         # Fallback for versions that don't accept `options=`.
@@ -65,6 +74,16 @@ def ollama_chat(model: str, prompt: str, *, timeout_s: float = 120.0) -> str:
         )
         raise
 
+
+
+def _strip_markdown_fence(text: str) -> str:
+    """Remove ```json ... ``` or ``` ... ``` wrappers that Ollama sometimes adds."""
+    if not text:
+        return text
+    # Match optional language tag after the opening fence
+    stripped = re.sub(r"^```[a-zA-Z]*\s*", "", text.strip())
+    stripped = re.sub(r"\s*```$", "", stripped)
+    return stripped.strip()
 
 
 def _safe_json_array(s: str) -> List[Any]:
@@ -86,109 +105,17 @@ def _safe_json_array(s: str) -> List[Any]:
         return []
 
 
-def summarize_vi(article_text: str) -> str:
-    if not article_text:
-        return ""
-    prompt = (
-        "Summarize this Vietnamese news article in 3 concise sentences.\n\n"
-        f"Article:\n{article_text}"
-    )
-    return ollama_chat("llama3.2:3b", prompt)
-
-
-def sentiment_qwen(article_text: str) -> str:
-    if not article_text:
-        return "neutral"
-    prompt = (
-        "Classify sentiment of this article.\n\n"
-        "Return ONLY one: positive | negative | neutral\n\n"
-        f"Article:\n{article_text}"
-    )
-    out = ollama_chat("qwen3:1.7b", prompt).strip().lower()
-    if "positive" in out:
-        return "positive"
-    if "negative" in out:
-        return "negative"
-    return "neutral"
-
-
-def topic_qwen(article_text: str) -> str:
-    if not article_text:
-        return ""
-    prompt = (
-        "Identify the primary topic of this article.\n\n"
-        "Examples:\n"
-        "automotive\nfinance\ntechnology\npolitics\neconomy\nenergy\n\n"
-        f"Article:\n{article_text}"
-    )
-    out = ollama_chat("qwen3:1.7b", prompt).strip().lower()
-
-    # Map loosely to one of the examples if possible
-    examples = ["automotive", "finance", "technology", "politics", "economy", "energy"]
-    for ex in examples:
-        if ex in out:
-            return ex
-
-    return out.splitlines()[0].strip()[:50] if out else ""
-
-
-def entities_qwen(article_text: str) -> List[Any]:
-    if not article_text:
-        return []
-    prompt = (
-        "Extract important entities from this article.\n\n"
-        "Return ONLY a JSON array.\n\n"
-        f"Article:\n{article_text}"
-    )
-    out = ollama_chat("qwen3:1.7b", prompt)
-    return _safe_json_array(out)
-
-
-def keywords_qwen(article_text: str) -> List[str]:
-    """Keyword extraction as lightweight task."""
-    if not article_text:
-        return []
-    prompt = (
-        "Extract 8-15 important keywords/phrases from this Vietnamese news article.\n"
-        "Return ONLY a JSON array of strings (no extra text).\n\n"
-        f"Article:\n{article_text}"
-    )
-    out = ollama_chat("qwen3:1.7b", prompt)
-    arr = _safe_json_array(out)
-    # Normalize to strings
-    keywords = []
-    for x in arr:
-        if isinstance(x, str):
-            keywords.append(x.strip())
-    return [k for k in keywords if k]
-
-
-def risk_llama(article_text: str) -> str:
-    if not article_text:
-        return "medium"
-    prompt = (
-        "Analyze the risk level of this news.\n\n"
-        "Return:\nlow\nmedium\nhigh\n\n"
-        f"Article:\n{article_text}"
-    )
-    out = ollama_chat("llama3.2:3b", prompt).strip().lower()
-    if "low" in out:
-        return "low"
-    if "high" in out:
-        return "high"
-    return "medium"
-
-
 def _limit_article(article_text: str) -> str:
     # TASK 3: Add max article length limit
     article_text = article_text or ""
     return article_text[:MAX_ARTICLE_CHARS]
 
 
-def enrich_article(article_text: str) -> Dict[str, Any]:
+def enrich_article(article_text: str, session_id: Optional[str] = None) -> Dict[str, Any]:
     """Unified enrichment pipeline (TASK 1) with timeouts and fallbacks.
 
     TASK 8: temporarily disable non-essential tasks.
+    Adds cooperative cancellation checks around Ollama calls.
     """
     article_text = _limit_article(article_text)
     if not article_text:
@@ -207,11 +134,77 @@ def enrich_article(article_text: str) -> Dict[str, Any]:
         prompt[:1500],
     )
 
-    out = ollama_chat(
-        "qwen3:1.7b",
-        prompt,
-        timeout_s=float(os.getenv("AI_TIMEOUT_S", "120")),
-    )
+    # Cooperative cancellation: AI enrichment must ONLY abort if session.status == "CANCELLED".
+    # Do NOT abort on session activity changes (stale vs active).
+    if session_id:
+        st = get_session_status(session_id) or {}
+        if (st.get("status") or "").upper() == "CANCELLED":
+            logger.info("SESSION CANCELLED | aborting AI enrichment session_id=%s", session_id)
+            return {
+                "summary": None,
+                "sentiment": None,
+                "topic": None,
+                "entities": [],
+                "keywords": [],
+                "risk_level": None,
+            }
+
+
+    # OLLAMA REQUEST START
+    logger.info("OLLAMA REQUEST START model=%s session_id=%s", "qwen3:1.7b", session_id)
+
+    t_ollama = 0.0
+    try:
+        if session_id:
+            cur = get_session_status(session_id) or {}
+            started = (cur.get("ollama_calls_started") or 0) + 1
+            update_session_status(session_id, ollama_calls_started=started)
+            logger.info("SESSION STATUS UPDATE | ollama_calls_started=%s session=%s", started, session_id)
+
+        t0 = time.time()
+        out = ollama_chat(
+            "qwen3:1.7b",
+            prompt,
+            timeout_s=float(os.getenv("AI_TIMEOUT_S", "120")),
+        )
+
+        t_ollama = time.time() - t0
+        logger.info("Ollama call duration=%.2fs", t_ollama)
+
+        if session_id:
+            cur = get_session_status(session_id) or {}
+            completed = (cur.get("ollama_calls_completed") or 0) + 1
+            prev_avg = float(cur.get("ai_latency_avg") or 0.0)
+            n = completed
+            new_avg = (prev_avg * (n - 1) + t_ollama) / n if n > 0 else t_ollama
+            update_session_status(session_id, ollama_calls_completed=completed, ai_latency_avg=new_avg)
+            logger.info("SESSION STATUS UPDATE | ollama_calls_completed=%s ai_latency_avg=%.3f session=%s", completed, new_avg, session_id)
+    except Exception:
+        logger.exception("Ollama call failed")
+        if session_id:
+            try:
+                cur = get_session_status(session_id) or {}
+                failures = (cur.get("ai_failures") or 0) + 1
+                update_session_status(session_id, ai_failures=failures)
+            except Exception:
+                logger.exception("Failed to update ai_failures for session")
+        raise
+
+    # Cooperative cancellation after Ollama returns (ONLY if cancelled)
+    if session_id:
+        st = get_session_status(session_id) or {}
+        if (st.get("status") or "").upper() == "CANCELLED":
+            logger.info("SESSION CANCELLED | aborting AI enrichment AFTER Ollama call session_id=%s", session_id)
+            return {
+                "summary": None,
+                "sentiment": None,
+                "topic": None,
+                "entities": [],
+                "keywords": [],
+                "risk_level": None,
+            }
+
+
 
 
     # TASK 8/6: enforce raw JSON parsing debugging
@@ -221,13 +214,13 @@ def enrich_article(article_text: str) -> Dict[str, Any]:
     )
 
     try:
-        data = json.loads(out)
+        data = json.loads(_strip_markdown_fence(out))
         return {
             "summary": data.get("summary"),
             "sentiment": data.get("sentiment"),
             "topic": data.get("topic"),
-            "entities": [],
-            "keywords": [],
+            "entities": data.get("entities") if isinstance(data.get("entities"), list) else [],
+            "keywords": data.get("keywords") if isinstance(data.get("keywords"), list) else [],
             "risk_level": data.get("risk_level"),
         }
 

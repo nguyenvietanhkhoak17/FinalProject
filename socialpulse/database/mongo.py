@@ -12,6 +12,12 @@ from typing import Optional
 
 from pymongo import MongoClient
 
+# ---------------------------------------------------------------------------
+# Module-level singleton — one MongoClient per process, shared across calls.
+# ---------------------------------------------------------------------------
+_client: Optional[MongoClient] = None
+_cached_db_name: Optional[str] = None
+
 
 def _log_mongo_observability(client: MongoClient, uri: str, db_name: str, collection_hint: Optional[str]) -> None:
     logger = logging.getLogger("mongo")
@@ -38,12 +44,17 @@ def _log_mongo_observability(client: MongoClient, uri: str, db_name: str, collec
 
 def get_db():
     import sys
+    global _client, _cached_db_name
 
     logger = logging.getLogger("mongo")
 
     uri = os.getenv("MONGO_URI", "mongodb://localhost:27017")
     db_name = os.getenv("MONGO_DB_NAME", "socialpulse")
     collection_hint = os.getenv("MONGO_COLLECTION")
+
+    # Return cached client if already connected to the same db
+    if _client is not None and _cached_db_name == db_name:
+        return _client.get_database(db_name)
 
     try:
         logger.info(
@@ -59,14 +70,12 @@ def get_db():
         client.admin.command("ping")
         logger.info("MongoDB connection successful")
 
+        _client = client
+        _cached_db_name = db_name
+
         return client.get_database(db_name)
     except Exception:
         logger.exception("MongoDB unavailable")
         sys.exit(1)
 
-
-def insert_processed(doc: dict):
-    db = get_db()
-    coll = db.get_collection("processed_comments")
-    return coll.insert_one(doc)
 

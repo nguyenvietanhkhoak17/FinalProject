@@ -11,6 +11,9 @@ class DummyProducer:
     def send(self, topic: str, message: Any):
         print(f"[DRY-RUN] would send to topic={topic}: {json.dumps(message, ensure_ascii=False)}")
 
+    def flush(self):
+        pass  # no-op for dry-run
+
 
 def get_producer():
     servers = os.getenv("KAFKA_BOOTSTRAP_SERVERS")
@@ -33,6 +36,9 @@ def get_producer():
 
             def send(self, topic: str, message: Any):
                 self._p.send(topic, message)
+
+            def flush(self):
+                self._p.flush()
         return RealProducer(producer)
     except Exception as e:
         logger.exception("Kafka connection failed")

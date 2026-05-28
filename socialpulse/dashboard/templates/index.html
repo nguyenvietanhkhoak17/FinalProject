@@ -84,6 +84,46 @@
         .keyword-input {
             max-width: 420px;
         }
+
+        /* Lifecycle banner and overlay */
+        .lifecycle-banner {
+            border-radius: .6rem;
+            padding: .6rem 1rem;
+            margin-bottom: 1rem;
+            display: flex;
+            align-items: center;
+            gap: .75rem;
+        }
+
+        .lifecycle-overlay {
+            position: fixed;
+            right: 16px;
+            bottom: 16px;
+            display: none;
+            z-index: 1050;
+            transition: opacity 240ms ease-in-out;
+            pointer-events: none;
+        }
+
+        .lifecycle-overlay.show {
+            display: block;
+            opacity: 1;
+        }
+
+        .lifecycle-card {
+            background: rgba(255, 255, 255, 0.96);
+            padding: 0.8rem 1rem;
+            border-radius: 0.75rem;
+            box-shadow: 0 6px 20px rgba(0, 0, 0, 0.16);
+            min-width: 260px;
+            max-width: 360px;
+            border: 1px solid #e5e7eb;
+        }
+
+        .small-debug {
+            font-size: .85rem;
+            color: #666;
+        }
     </style>
 </head>
 
@@ -98,6 +138,11 @@
                     <input id="keywordInput" class="form-control keyword-input" type="text"
                         placeholder="Type keyword..." />
                     <button id="startBtn" class="btn btn-primary" type="button">Start Tracking</button>
+                    <div class="form-check ms-3">
+                        <input class="form-check-input" type="checkbox" value="" id="showOriginalChk" />
+                        <label class="form-check-label" for="showOriginalChk">Show original</label>
+                    </div>
+
                 </div>
 
                 <div class="d-flex align-items-center gap-2">
@@ -111,6 +156,14 @@
         <div id="stats" class="stats-card text-center"></div>
         <h3 class="mb-3">Latest Discussions</h3>
         <div id="latest"></div>
+    </div>
+
+    <!-- Lifecycle overlay (spinner + small card) -->
+    <div id="lifecycleOverlay" class="lifecycle-overlay" aria-hidden="true">
+        <div class="lifecycle-card">
+            <h5>Working...</h5>
+            <p class="text-muted">Please wait — fetching and processing data.</p>
+        </div>
     </div>
 
     <script>
@@ -149,6 +202,34 @@
         function clearCards() {
             document.getElementById('latest').innerHTML = '';
         }
+
+        function setOriginalMode(showOriginal) {
+            const cards = document.querySelectorAll('.comment-card');
+            cards.forEach(card => {
+                const origTitleBlocks = card.querySelectorAll('.orig-title-block');
+                const origSummaryBlocks = card.querySelectorAll('.orig-summary-block');
+                const titleBlocks = card.querySelectorAll('.title-block');
+                const summaryBlocks = card.querySelectorAll('.mb-2');
+
+                // Title original toggle
+                origTitleBlocks.forEach(el => { el.style.display = showOriginal ? 'block' : 'none'; });
+                titleBlocks.forEach(el => { el.style.display = showOriginal ? 'none' : 'block'; });
+
+                // Summary original toggle (only within orig-summary-blocks)
+                origSummaryBlocks.forEach(el => { el.style.display = showOriginal ? 'block' : 'none'; });
+                // Vietnamese summary is the first element with Summary (VI) label.
+                // We just toggle all elements that contain "Summary (VI)".
+                const viSummaryEls = card.querySelectorAll('strong');
+                viSummaryEls.forEach(s => {
+                    if ((s.textContent || '').includes('Summary (VI)')) {
+                        const parent = s.closest('.mb-2');
+                        if (parent) parent.style.display = showOriginal ? 'none' : 'block';
+                    }
+                });
+            });
+        }
+
+
 
         async function loadStats() {
             const el = document.getElementById('stats');
@@ -208,10 +289,21 @@
                                 <span class="timestamp">${escapeHTML(it.timestamp || '')}</span>
                             </div>
 
-                            <div class="mb-2"><strong>Title:</strong> ${escapeHTML(it.title || '')}</div>
+                            <div class="mb-2 title-block">
+                                <strong>Title:</strong> ${escapeHTML(it.title || '')}
+                            </div>
+                            <div class="mb-2 orig-title-block" style="display:none;" data-orig-title="${escapeHTML(it.title_original || '')}">
+                                <strong>Title original:</strong> ${escapeHTML(it.title_original || '')}
+                            </div>
+
                             <div class="mb-2">${sentimentBadge(it.sentiment || 'neutral')}</div>
-                            <div class="mb-2"><strong>Summary:</strong> ${escapeHTML(it.summary || '')}</div>
+                            <div class="mb-2"><strong>Summary (VI):</strong> ${escapeHTML(it.summary || '')}</div>
+                            <div class="mb-2 orig-summary-block" style="display:none;" data-orig="${escapeHTML(it.summary_original || '')}">
+                                <strong>Summary original:</strong> ${escapeHTML(it.summary_original || '')}
+                            </div>
+
                             <div class="comment-content"><strong>Entities:</strong> ${escapeHTML(it.entities ? (Array.isArray(it.entities) ? it.entities.join(', ') : String(it.entities)) : '')}</div>
+                            <div class="comment-content"><strong>Keywords:</strong> ${escapeHTML(it.keywords ? (Array.isArray(it.keywords) ? it.keywords.join(', ') : String(it.keywords)) : '')}</div>
                             <div class="mt-2"><a class="link-primary" href="${escapeHTML(it.url || '#')}" target="_blank" rel="noopener">Open article</a></div>
                         </div>
                     `;
@@ -224,23 +316,304 @@
         }
 
 
-        async function loadStatus() {
-            try {
-                const st = await fetch('/api/status', { method: 'GET', cache: 'no-store' }).then(r => r.json());
+        // --- Lifecycle-aware status polling ------------------------------------------------
+        // Stale-response protection using incremental sequence id
+        let _statusSeq = 0;
+        let _lastHandledSeq = 0;
+        let currentActiveSessionId = null;
+        let pendingSessionId = null;
+        let displayedArticlesCount = 0;  // how many cards are currently shown
+        let lastMongoCount = 0;          // last known mongo_count from /api/search_status
+        let displayedKeyword = null;
+        let userStartedSearch = false;
+        let searchStatusPollTimer = null;
+        let latestArticlesPollTimer = null;
+        let lastRenderedSignature = '';
 
-                const active = document.getElementById('activeKeyword');
-                const status = document.getElementById('keywordStatus');
-
-                active.textContent = st.current_keyword || '(none)';
-                if (st.collector_running) {
-                    status.textContent = 'Collector is running.';
-                } else {
-                    status.textContent = '';
-                }
-            } catch (e) {
-                // keep quiet
+        function stopSearchStatusPolling() {
+            if (searchStatusPollTimer) {
+                clearInterval(searchStatusPollTimer);
+                searchStatusPollTimer = null;
             }
         }
+
+        function startSearchStatusPolling() {
+            if (!searchStatusPollTimer) {
+                searchStatusPollTimer = setInterval(pollSearchStatus, 1500);
+            }
+        }
+
+        function stopLatestArticlesPolling() {
+            if (latestArticlesPollTimer) {
+                clearInterval(latestArticlesPollTimer);
+                latestArticlesPollTimer = null;
+            }
+        }
+
+        function startLatestArticlesPolling() {
+            if (!latestArticlesPollTimer) {
+                // Poll every 2s unconditionally while a session is active.
+                latestArticlesPollTimer = setInterval(() => {
+                    if (currentActiveSessionId) {
+                        loadLatestArticlesIfCurrent(currentActiveSessionId);
+                    }
+                }, 2000);
+            }
+        }
+
+        function renderLifecycleBanner(text, variant = 'info') {
+            // Lifecycle banner intentionally removed (UX choice).
+            return;
+        }
+
+        function showOverlay(title, sub) {
+            const ov = document.getElementById('lifecycleOverlay');
+            if (!ov) return;
+            ov.querySelector('.lifecycle-card > h5').textContent = title || '';
+            ov.querySelector('.lifecycle-card > p').textContent = sub || '';
+            ov.classList.add('show');
+        }
+
+        function hideOverlay() {
+            const ov = document.getElementById('lifecycleOverlay');
+            if (!ov) return;
+            ov.classList.remove('show');
+        }
+
+        function renderCounters(st) {
+            const el = document.getElementById('lifecycleCounters');
+            if (!el || !st) return;
+            el.textContent = `kw: ${st.keyword || '(none)'} • articles: ${st.articles_found || 0} • msgs: ${st.messages_processed || 0} • sid: ${st.session_id || '(none)'}`;
+        }
+
+        async function pollSearchStatus() {
+            const mySeq = ++_statusSeq;
+            console.log('SEARCH STATUS POLL start seq=', mySeq);
+            try {
+                const res = await fetch('/api/search_status?t=' + Date.now(), { cache: 'no-store' });
+                const st = await res.json();
+
+                // stale-response protection
+                if (mySeq < _lastHandledSeq) {
+                    console.log('STALE status response ignored seq=', mySeq);
+                    return;
+                }
+                _lastHandledSeq = mySeq;
+
+                console.log('SEARCH STATUS UPDATE', st);
+                // only consider session_id-aware updates
+                if (!st || !st.session_id) {
+                    // no active session
+                    renderLifecycleBanner('Idle', 'secondary');
+                    hideOverlay();
+                    currentActiveSessionId = null;
+                    pendingSessionId = null;
+                    return;
+                }
+
+                // If session changed, mark pending and keep old results visible
+                if (currentActiveSessionId !== st.session_id) {
+                    console.log('ACTIVE SESSION CHANGED', { from: currentActiveSessionId, to: st.session_id });
+                    pendingSessionId = st.session_id;
+                    currentActiveSessionId = st.session_id;
+                    // Reset stale UI from previous keyword/session.
+                    displayedArticlesCount = 0;
+                    lastMongoCount = 0;
+                    displayedKeyword = st.keyword || null;
+                    lastRenderedSignature = '';
+                    const container = document.getElementById('latest');
+                    if (container) {
+                        container.innerHTML = '';
+                    }
+                }
+
+                // Update counters and banner
+                renderCounters(st);
+                const activeKeywordEl = document.getElementById('activeKeyword');
+                if (activeKeywordEl) {
+                    activeKeywordEl.textContent = st.keyword || '(none)';
+                }
+
+                const status = (st.status || '').toUpperCase();
+                const collectorRunning = !!st.collector_running;
+                // mongo_count is the real-time count of inserted docs — use this to drive reloads.
+                const mongoCount = parseInt(st.mongo_count || 0, 10);
+
+                if (!userStartedSearch && !collectorRunning) {
+                    renderLifecycleBanner('Idle', 'secondary');
+                    hideOverlay();
+                    return;
+                }
+
+                // Always start both polling loops while a session is active and non-terminal.
+                const terminalStatuses = ['COMPLETED', 'NO_RESULTS', 'ERROR', 'CANCELLED'];
+                const isTerminal = terminalStatuses.includes(status);
+
+                if (!isTerminal) {
+                    startSearchStatusPolling();
+                    startLatestArticlesPolling();
+                }
+
+                // Trigger an immediate article reload whenever Mongo has more docs than we last saw.
+                if (mongoCount > lastMongoCount) {
+                    console.log('NEW ARTICLES IN MONGO', { mongoCount, lastMongoCount });
+                    lastMongoCount = mongoCount;
+                    await loadLatestArticlesIfCurrent(st.session_id);
+                }
+
+                if (status === 'SEARCHING') {
+                    renderLifecycleBanner(`Searching for: ${st.keyword || ''}...`, 'info');
+                    showOverlay('Searching...', `Keyword: ${st.keyword || ''}`);
+                } else if (status === 'FETCHING') {
+                    renderLifecycleBanner(`Fetching RSS feeds for: ${st.keyword || ''}...`, 'primary');
+                    showOverlay('Fetching RSS feeds...', `Keyword: ${st.keyword || ''}`);
+                } else if (status === 'PROCESSING' || status === 'AI_PROCESSING') {
+                    renderLifecycleBanner(`Processing AI enrichment...`, 'warning');
+                    showOverlay('Processing...', `Articles ready: ${mongoCount}`);
+                } else if (status === 'COMPLETED') {
+                    renderLifecycleBanner(`Completed search: ${st.keyword || ''}`, 'success');
+                    hideOverlay();
+                    stopSearchStatusPolling();
+                    stopLatestArticlesPolling();
+                    // Final reload to make sure we have everything.
+                    await loadLatestArticlesIfCurrent(st.session_id);
+                } else if (status === 'NO_RESULTS') {
+                    const shouldHold = !!st.collector_running || !!st.within_no_results_grace;
+                    if (shouldHold) {
+                        showOverlay('Still processing...', `Checking more sources for: ${st.keyword || ''}`);
+                        startSearchStatusPolling();
+                        startLatestArticlesPolling();
+                    } else {
+                        renderLifecycleBanner(`No recent articles found for: ${st.keyword || ''}`, 'secondary');
+                        hideOverlay();
+                        stopSearchStatusPolling();
+                        stopLatestArticlesPolling();
+                        showNoResultsForKeyword(st.keyword || '', 'NO_RESULTS');
+                        displayedArticlesCount = 0;
+                    }
+                } else if (status === 'ERROR') {
+                    renderLifecycleBanner('Search errored', 'danger');
+                    hideOverlay();
+                    stopSearchStatusPolling();
+                    stopLatestArticlesPolling();
+                } else if (status === 'CANCELLED') {
+                    renderLifecycleBanner('Search cancelled', 'secondary');
+                    hideOverlay();
+                    stopSearchStatusPolling();
+                    stopLatestArticlesPolling();
+                } else {
+                    hideOverlay();
+                }
+
+                // Debug logs
+                console.log('ACTIVE SESSION', currentActiveSessionId, 'DISPLAYED COUNT', displayedArticlesCount);
+
+            } catch (err) {
+                console.error('Failed to poll /api/search_status', err);
+            }
+        }
+
+
+        async function loadLatestArticlesIfCurrent(sessionId) {
+            // Only load latest if the sessionId matches currentActiveSessionId
+            if (!sessionId || sessionId !== currentActiveSessionId) {
+                console.log('Ignoring latest load for stale session', sessionId);
+                return;
+            }
+            const container = document.getElementById('latest');
+            try {
+                const res = await fetch(`/api/latest?t=${Date.now()}`, { method: 'GET', cache: 'no-store' });
+                const latest = await res.json();
+
+                if (!Array.isArray(latest)) {
+                    console.warn('Latest articles response not array', latest);
+                    return;
+                }
+
+                // No articles yet — don't overwrite existing cards, just wait.
+                if (latest.length === 0) {
+                    return;
+                }
+
+                // Build a signature from ALL articles (not just top 20) to detect any change.
+                const signature = latest
+                    .map(it => `${it.id || ''}|${it.url || ''}`)
+                    .join('||');
+
+                if (signature === lastRenderedSignature) {
+                    console.log('No change in articles; skipping DOM update');
+                    return;
+                }
+
+                // Full rerender
+                container.innerHTML = '';
+                latest.forEach(it => {
+                    const card = document.createElement('div');
+                    card.className = 'card comment-card';
+                    card.innerHTML = `
+                        <div class="card-body">
+                            <div class="d-flex align-items-center mb-2">
+                                <span class="badge source-badge me-1">${escapeHTML(it.source || '')}</span>
+                                <span class="badge topic-badge me-1">${escapeHTML(it.topic || '')}</span>
+                                <span class="ms-auto me-2"><strong>Risk:</strong> ${escapeHTML(it.risk_level || '')}</span>
+                                <span class="timestamp">${escapeHTML(it.timestamp || '')}</span>
+                            </div>
+
+                            <div class="mb-2 title-block">
+                                <strong>Title:</strong> ${escapeHTML(it.title || '')}
+                            </div>
+                            <div class="mb-2 orig-title-block" style="display:none;" data-orig-title="${escapeHTML(it.title_original || '')}">
+                                <strong>Title original:</strong> ${escapeHTML(it.title_original || '')}
+                            </div>
+
+                            <div class="mb-2">${sentimentBadge(it.sentiment || 'neutral')}</div>
+                            <div class="mb-2"><strong>Summary (VI):</strong> ${escapeHTML(it.summary || '')}</div>
+                            <div class="mb-2 orig-summary-block" style="display:none;" data-orig="${escapeHTML(it.summary_original || '')}">
+                                <strong>Summary original:</strong> ${escapeHTML(it.summary_original || '')}
+                            </div>
+
+                            <div class="comment-content"><strong>Entities:</strong> ${escapeHTML(it.entities ? (Array.isArray(it.entities) ? it.entities.join(', ') : String(it.entities)) : '')}</div>
+                            <div class="comment-content"><strong>Keywords:</strong> ${escapeHTML(it.keywords ? (Array.isArray(it.keywords) ? it.keywords.join(', ') : String(it.keywords)) : '')}</div>
+                            <div class="mt-2"><a class="link-primary" href="${escapeHTML(it.url || '#')}" target="_blank" rel="noopener">Open article</a></div>
+                        </div>
+                    `;
+                    container.appendChild(card);
+                });
+
+                displayedArticlesCount = latest.length;
+                displayedKeyword = (latest[0] && latest[0].search_keyword) || displayedKeyword;
+                lastRenderedSignature = signature;
+
+                // Keep original toggle state in sync.
+                const chk = document.getElementById('showOriginalChk');
+                setOriginalMode(!!(chk && chk.checked));
+
+                // Update stats counter too.
+                loadStats();
+
+                console.log('ARTICLES RENDERED', displayedArticlesCount);
+            } catch (err) {
+                console.error('Failed to load latest articles', err);
+            }
+        }
+
+        function showNoResultsForKeyword(kw, reason = 'NO_RESULTS') {
+            const container = document.getElementById('latest');
+            let msg = '';
+            if (reason === 'NO_MATCH') {
+                msg = `No matching articles found for keyword '<strong>${escapeHTML(kw)}</strong>' (Mongo has data, but filter matched none).`;
+            } else if (reason === 'PIPELINE_DELAY') {
+                msg = `Search is still processing. No results yet for '<strong>${escapeHTML(kw)}</strong>'. Please wait...`;
+            } else {
+                msg = `No recent articles found for keyword '<strong>${escapeHTML(kw)}</strong>'.`;
+            }
+            container.innerHTML = `
+                <div class="alert alert-secondary" role="alert">${msg}</div>
+            `;
+        }
+
+
+        // ---------------------------------------------------------------------------------------
 
         async function startTracking() {
             const input = document.getElementById('keywordInput');
@@ -252,8 +625,20 @@
             }
 
             setLoading(true);
-            // Immediately clear UI after search (backend may take ~10s for AI enrichment).
-            clearCards();
+            userStartedSearch = true;
+            displayedArticlesCount = 0;
+            lastMongoCount = 0;
+            displayedKeyword = keyword;
+            lastRenderedSignature = '';
+            const container = document.getElementById('latest');
+            if (container) {
+                container.innerHTML = '';
+            }
+            startSearchStatusPolling();
+            startLatestArticlesPolling();
+            // Do not clear UI immediately; show lifecycle overlay and keep old results until new ones arrive.
+            renderLifecycleBanner(`Searching for: ${keyword}...`, 'info');
+            showOverlay('Starting search', `Keyword: ${keyword}`);
 
             try {
                 const res = await fetch('/api/search', {
@@ -268,13 +653,8 @@
                     return;
                 }
 
-                await loadStatus();
+                // UI is lifecycle-driven; polling will update status and articles.
                 await loadStats();
-
-                // Force refresh after AI enrichment is expected to finish (~10s).
-                setTimeout(() => {
-                    loadLatestArticles();
-                }, 12000);
             } catch (e) {
                 document.getElementById('keywordStatus').textContent = 'Network error while starting keyword.';
             } finally {
@@ -290,12 +670,24 @@
 
         // initial loads + polling
         loadStats();
-        loadStatus();
+        pollSearchStatus();
+        // initial conservative load of latest articles (may be empty)
         loadLatestArticles();
 
-        // Polling must NEVER stop (even after search)
-        setInterval(loadLatestArticles, 5000);
-        setInterval(loadStatus, 5000);
+
+        // keep original toggle in sync after each refresh
+
+        const showOriginalChk = document.getElementById('showOriginalChk');
+        if (showOriginalChk) {
+            showOriginalChk.addEventListener('change', () => {
+                setOriginalMode(!!showOriginalChk.checked);
+            });
+            setOriginalMode(!!showOriginalChk.checked);
+        }
+
+
+        // Lifecycle polling can stop on terminal statuses and restart on new search.
+        startSearchStatusPolling();
         setInterval(loadStats, 5000);
 
     </script>

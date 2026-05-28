@@ -76,7 +76,7 @@ Dashboard API endpoints:
 ## 5) Run Mode B — Full production pipeline (Kafka + collectors + stream processor)
 
 In production, the expected flow is:
-1. **Collector(s)** publish messages to Kafka topic `KAFKA_TOPIC` (default `socialpulse`)
+1. **Collector(s)** publish messages to Kafka topic `KAFKA_TOPIC` (default `social_topic`)
 2. **Stream processor** consumes from Kafka, scrapes/extracts articles, runs AI enrichment, and inserts into MongoDB
 3. **Dashboard** reads from MongoDB
 
@@ -95,7 +95,7 @@ What it starts:
 
 The script uses these defaults:
 - `KAFKA_BOOTSTRAP_SERVERS=localhost:9092`
-- `KAFKA_TOPIC=socialpulse`
+- `KAFKA_TOPIC=social_topic`
 - `MONGO_URI=mongodb://localhost:27017`
 - `RSS_KEYWORD=VinFast`
 
@@ -108,13 +108,13 @@ Collectors support `--mode sample` to avoid API keys.
 Example (RSS collector, production-style):
 
 ```bash
-python -m socialpulse.collectors.rss_collector --mode live --keyword "VinFast" --kafka-topic socialpulse
+python -m socialpulse.collectors.rss_collector --mode live --keyword "VinFast" --kafka-topic social_topic
 ```
 
 #### (b) Run the stream processor (Kafka consumer)
 
 ```bash
-python -m socialpulse.processing.stream_processor --mode production --kafka-servers localhost:9092 --kafka-topic socialpulse
+python -m socialpulse.processing.stream_processor --mode production --kafka-servers localhost:9092 --kafka-topic social_topic
 ```
 
 Required for production mode:
@@ -141,7 +141,7 @@ Common variables:
 
 ### Kafka
 - `--kafka-servers` / env: `KAFKA_BOOTSTRAP_SERVERS`
-- `--kafka-topic` / env: `KAFKA_TOPIC` (default: `socialpulse`)
+- `--kafka-topic` / env: `KAFKA_TOPIC` (default: `social_topic`)
 
 ### Dashboard
 - `DASHBOARD_PORT` (default: `5000`)
