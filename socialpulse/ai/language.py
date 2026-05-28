@@ -1,27 +1,22 @@
-from typing import Optional
+"""Language detection with Vietnamese heuristic fallback."""
+
 import logging
 
 logger = logging.getLogger("language")
 
+_VI_CHARS = set("ăâđêôơưáàảãạắằẳẵặấầẩẫậéèẻẽẹếềểễệíìỉĩịóòỏõọốồổỗộớờởỡợúùủũụứừửữựýỳỷỹỵ")
+
 
 def detect_language(text: str) -> str:
-    """Detect language code.
-
-    Uses langdetect if installed; falls back to 'vi' heuristic.
-    """
+    """Return ISO language code. Falls back to 'vi' heuristic if langdetect unavailable."""
     if not text:
         return "unknown"
 
     try:
-        from langdetect import detect  # type: ignore
-
-        lang = detect(text)
-        # langdetect returns 'en', 'vi', etc.
-        return lang
+        from langdetect import detect
+        return detect(text)
     except Exception:
-        # Very small heuristic fallback
         lowered = text.lower()
-        if any(ch in lowered for ch in ["ă", "â", "đ", "ê", "ô", "ơ", "ư", "á", "à", "ả", "ã", "ạ"]):
+        if any(ch in lowered for ch in _VI_CHARS):
             return "vi"
         return "unknown"
-

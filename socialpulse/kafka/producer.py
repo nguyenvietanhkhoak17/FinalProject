@@ -1,46 +1,51 @@
-import logging
-logger = logging.getLogger("kafka_producer")
-"""Simple Kafka producer wrapper with dry-run fallback."""
-import os
+"""Kafka producer wrapper with dry-run fallback."""
+
 import json
-import sys
+import logging
+import os
 from typing import Any
+
+logger = logging.getLogger("kafka_producer")
 
 
 class DummyProducer:
-    def send(self, topic: str, message: Any):
-        print(f"[DRY-RUN] would send to topic={topic}: {json.dumps(message, ensure_ascii=False)}")
+    """Fallback producer used when Kafka is unavailable (prints to stdout)."""
 
-    def flush(self):
-        pass  # no-op for dry-run
+    def send(self, topic: str, message: Any) -> None:
+        print(f"[DRY-RUN] topic={topic}: {json.dumps(message, ensure_ascii=False)}")
+
+    def flush(self) -> None:
+        pass
 
 
 def get_producer():
+    """Return a RealProducer connected to Kafka, or DummyProducer if unavailable."""
     servers = os.getenv("KAFKA_BOOTSTRAP_SERVERS")
     topic = os.getenv("KAFKA_TOPIC", "social_topic")
+
     if not servers:
-        logger.warning("KAFKA_BOOTSTRAP_SERVERS not set — using dummy producer (dry-run)")
+        logger.warning("KAFKA_BOOTSTRAP_SERVERS not set — using dry-run producer")
         return DummyProducer()
-    logger.info(f"Kafka server: {servers}")
-    logger.info(f"Kafka topic: {topic}")
+
+    logger.info("Connecting to Kafka servers=%s topic=%s", servers, topic)
+
     try:
         from kafka import KafkaProducer
 
-        producer = KafkaProducer(
+        _p = KafkaProducer(
             bootstrap_servers=servers.split(","),
             value_serializer=lambda v: json.dumps(v, ensure_ascii=False).encode("utf-8"),
         )
+
         class RealProducer:
-            def __init__(self, p):
-                self._p = p
+            def send(self, topic: str, message: Any) -> None:
+                _p.send(topic, message)
 
-            def send(self, topic: str, message: Any):
-                self._p.send(topic, message)
+            def flush(self) -> None:
+                _p.flush()
 
-            def flush(self):
-                self._p.flush()
-        return RealProducer(producer)
-    except Exception as e:
-        logger.exception("Kafka connection failed")
-        logger.warning("Falling back to DummyProducer")
+        return RealProducer()
+
+    except Exception:
+        logger.exception("Kafka connection failed — falling back to dry-run producer")
         return DummyProducer()
